@@ -1,0 +1,290 @@
+esphome:
+  name: pelletlevel
+  friendly_name: PelletLevel
+
+esp8266:
+  board: esp01_1m
+
+# Enable logging
+logger:
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key: "oTRnLbetlaj8pa1FpXT3kMIeXnL2Ob7lVnBzR25otsI="
+
+ota:
+  - platform: esphome
+    password: "81e95f3758618da2bf5e66f848adb3ff"
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
+  ap:
+    ssid: "PelletLevel Fallback Hotspot"
+    password: "bodimush"
+
+web_server:
+  port: 80
+# Sync time with Home Assistant.
+
+globals:
+
+  - id: hopper_depth #the value in meters the sensor reads when the hopper is empty (or at/below the point you want to consider 0%)
+    type: float
+    initial_value: '0.330'
+    restore_value: yes
+  - id: sensor_offset #the value in meters the sensor reads when the hopper is full (or at/above the point you want to consider 100%)
+    type: float
+    initial_value: '0.030'
+    restore_value: yes
+  - id: sensor_reading
+    type: float
+    initial_value: '0.000'
+    restore_value: no
+  - id: lastgood
+    type: int
+    initial_value: '0'
+    restore_value: no
+  - id: bounce_level
+    type: float
+    initial_value: '.050'
+    restore_value: yes
+  - id: low_notify
+    type: int
+    initial_value: '20'
+    restore_value: yes
+  - id: crit_notify
+    type: int
+    initial_value: '15'
+    restore_value: yes
+  - id: bounce_count
+    type: int
+    initial_value: '0'
+    restore_value: no
+  - id: bounce_max
+    type: int
+    initial_value: '3'
+    restore_value: yes
+
+
+
+time:
+  - platform: homeassistant
+    id: homeassistant_time
+
+# Text sensors with general information.
+text_sensor:
+  # Expose ESPHome version as sensor.
+  - platform: version
+    name: pelletLevel ESPHome Version
+  # Expose WiFi information as sensors.
+  - platform: wifi_info
+    ip_address:
+      name: pelletlevel IP
+    ssid:
+      name: pelletlevel SSID
+    bssid:
+      name: pelletlevel BSSID
+
+# Exposed switches.
+# Switch to restart the pelletsensor.   
+switch:
+  - platform: restart
+    name: "pelletlevel Restart"
+
+sensor:
+  # Uptime sensor.
+  - platform: uptime
+    name: pelletlevel Uptime
+
+  # WiFi Signal sensor.
+  - platform: wifi_signal
+    name: pelletlevel WiFi Signal
+    update_interval: 120s
+
+  # raw sensor reading
+  - platform: template
+    name: "PelletLevel Sonic Sensor Reading"
+    id: pelletlevel_sensor_reading
+    unit_of_measurement: meters
+    accuracy_decimals: 3
+    update_interval: 60s
+    lambda: |-
+      return id(sensor_reading);
+
+  - platform: ultrasonic
+    trigger_pin: GPIO5
+    echo_pin: GPIO4
+    name: "Pelletlevel"
+    update_interval: 20s
+    timeout: 2.0m
+    filters:
+    - filter_out: nan
+    - lambda:
+      #making sure denominator isn't 0
+        int val;
+        float _sensor;
+        if(id(sensor_reading) == 0 || id(bounce_count) >= id(bounce_max) )
+        {
+          id(sensor_reading) = x;
+          id(bounce_count) = 0;
+        }
+        if(x==2.0 || x >= .4)
+        {
+          ESP_LOGD("custom", "\x1b[31mSensor out of bounds %f", x);
+          _sensor = id(sensor_reading); 
+        }  else if ((x-id(bounce_level)) >= id(sensor_reading))
+        { 
+          ESP_LOGD("custom", "\x1b[31mSensor random jump");
+          _sensor = id(sensor_reading);
+          id(bounce_count)++;
+        }
+        else
+        {
+          ESP_LOGD("custom", "\x1b[32mGood reading");
+          _sensor = x;
+        }
+        
+        id(sensor_reading) = _sensor;
+        id(pelletlevel_sensor_reading).update();
+        if (_sensor<=id(sensor_offset))
+        {
+          id(lastgood) = 100;
+          return 100;
+          }
+        val = 100-(((_sensor-id(sensor_offset))/(id(hopper_depth)-id(sensor_offset)))*100);
+        if(val < 0)
+        { 
+          id(lastgood) = 0;
+          return 0;
+          }
+        if(val > 100)
+        {
+          id(lastgood) = 100;
+          return 100;
+          }
+
+        id(lastgood) = (int)round(val);
+        return (int)round(val);
+    - max:
+        window_size: 7
+        send_every: 5
+        send_first_at: 3
+    unit_of_measurement: "%"
+   
+      
+number:
+  - platform: template
+    id: full_slider
+    name: "Full Level"
+    icon: "mdi:knob"
+    update_interval: 120s
+    step: 0.0005
+    min_value: 0.1
+    max_value: 0.4
+    mode: box
+    set_action:
+      then:
+        - lambda:  id(hopper_depth) = x;
+    lambda: 
+        return id(hopper_depth);
+    unit_of_measurement: meters
+
+  - platform: template
+    id: offset_slider
+    name: "Offset Level"
+    icon: "mdi:knob"
+    update_interval: 120s
+    step: 0.0005
+    min_value: 0.000
+    max_value: 0.050
+    mode: box
+    set_action:
+      then:
+        - lambda:  id(sensor_offset) = x;
+    lambda: 
+        return id(sensor_offset);
+    unit_of_measurement: meters
+
+  - platform: template
+    id: bounce_slider
+    name: "Bounce Limit"
+    icon: "mdi:knob"
+    update_interval: 120s
+    step: 0.005
+    min_value: 0.000
+    max_value: 0.300
+    mode: box
+    set_action:
+      then:
+        - lambda:  id(bounce_level) = x;
+    lambda: 
+        return id(bounce_level);
+    unit_of_measurement: meters
+
+  - platform: template
+    id: lastgood_val
+    name: "Last Good Value"
+    icon: "mdi:knob"
+    update_interval: 120s
+    step: 0.1
+    min_value: 0.000
+    max_value: 0.350
+    mode: box
+    set_action:
+      then:
+        - lambda: id(lastgood) = x;
+    lambda:
+      return id(lastgood);
+    unit_of_measurement: meters
+
+  - platform: template
+    id: crit_lvl
+    name: "Critical Alert Level"
+    icon: "mdi:knob"
+    update_interval: 120s
+    step: 1
+    min_value: 0
+    max_value: 100
+    mode: box
+    set_action:
+      then:
+        - lambda: id(crit_notify) = x;
+    lambda:
+      return id(crit_notify);
+    unit_of_measurement: "%"
+
+  - platform: template
+    id: low_lvl
+    name: "Low Alert Level"
+    icon: "mdi:knob"
+    update_interval: 120s
+    step: 1
+    min_value: 0
+    max_value: 100
+    mode: box
+    set_action:
+      then:
+        - lambda: id(low_notify) = x;
+    lambda:
+      return id(low_notify);
+    unit_of_measurement: "%"
+
+  - platform: template
+    id: max_bounce
+    name: "Maximum Bounce Count"
+    icon: "mdi:knob"
+    update_interval: 120s
+    step: 1
+    min_value: 0
+    max_value: 50
+    mode: box
+    set_action:
+      then:
+        - lambda: id(bounce_max) = x;
+    lambda:
+      return id(bounce_max);
+    unit_of_measurement: number
